@@ -239,8 +239,16 @@ function isZeroValueDimensionRecord(record: any, keysToCheck: Set<string>) {
   const aggregated = record?.data?.aggregated
   if (!aggregated || typeof aggregated !== 'object') return false
 
+  if (keysToCheck.size) {
+    return Array.from(keysToCheck).every((key) => {
+      if (!Object.prototype.hasOwnProperty.call(aggregated, key)) return false
+      const value = Number(aggregated[key]?.value)
+      return Number.isFinite(value) && value === 0
+    })
+  }
+
   const entries = Object.entries(aggregated)
-    .filter(([key]) => keysToCheck.size ? keysToCheck.has(key) : !key.startsWith('t'))
+    .filter(([key]) => !key.startsWith('t'))
 
   const values = entries
     .map(([, data]: any) => Number(data?.value))
