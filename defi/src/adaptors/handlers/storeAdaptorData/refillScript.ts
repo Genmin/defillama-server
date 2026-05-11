@@ -5,7 +5,7 @@ import { Adapter, AdapterType } from "../../data/types"
 import loadAdaptorsData from "../../data"
 import { handler2, DimensionRunOptions } from "."
 import readline from 'readline';
-import { getAllDimensionsRecordsTimeS } from '../../db-utils/db2';
+import { getAllDimensionsRecordsTimeS, getDimensionsRecordsInRange } from '../../db-utils/db2';
 import { getTimestampString } from '../../../api2/utils';
 import PromisePool from '@supercharge/promise-pool';
 import { ADAPTER_TYPES } from '../../data/types';
@@ -30,6 +30,15 @@ let DRY_RUN = process.env.dry_run ? process.env.dry_run === 'true' : true
 const SHOW_CONFIRM_DIALOG = process.env.confirm ? process.env.confirm === 'true' : false
 const SHOW_CONFIG_TABLE = process.env.hide_config_table !== 'true'
 let refillOnlyMissingData = process.env.refill_only_missing_data === 'true'
+// Refill dates that already have records but only contain zero values.
+// Example: refill_zero_value_data=true zero_record_keys=df,dr type=fees protocol=renzo
+let refillZeroValueData = process.env.refill_zero_value_data === 'true'
+const zeroRecordKeys = new Set(
+  (process.env.zero_record_keys ?? '')
+    .split(',')
+    .map((i) => i.trim())
+    .filter(Boolean)
+)
 let refillAllProtocolsMissing = process.env.refill_all_missing_protocols === 'true'
 let parallelCount = process.env.parallel_count ? parseInt(process.env.parallel_count) : 1
 let storeInFile = process.env.store_in_file === 'true'
@@ -91,6 +100,10 @@ async function refillAdapter() {
     'Adapter Type': adapterType,
     'Protocol to run': protocolToRun,
     'Dry Run': DRY_RUN,
+    'Refill zero-value records': refillZeroValueData,
+    'Zero record keys': zeroRecordKeys.size
+      ? Array.from(zeroRecordKeys).join(', ')
+      : 'all non-total keys',
     isVersion2,
   }
 
@@ -112,7 +125,36 @@ async function refillAdapter() {
 
 
 
-  if (refillOnlyMissingData) {
+  if (refillZeroValueData) {
+    const records = await getDimensionsRecordsInRange({
+      adapterType: adapterType as any,
+      id: protocol.id2,
+      fromTimestamp,
+      toTimestamp,
+    })
+    const zeroRecords = records
+      .filter((record: any) => isZeroValueDimensionRecord(record, zeroRecordKeys))
+      .sort((a: any, b: any) => b.timestamp - a.timestamp)
+
+    console.log(
+      `found ${zeroRecords.length} zero-value ${adapterType} records for ${protocol.displayName}`,
+      `from ${new Date(fromTimestamp * 1000).toISOString().slice(0, 10)}`,
+      `to ${new Date(toTimestamp * 1000).toISOString().slice(0, 10)}`,
+    )
+
+    for (const record of zeroRecords) {
+      console.log('zero-value data on', record.timeS)
+      const eventObj: DimensionRunOptions = {
+        timestamp: record.timestamp,
+        adapterType: adapterType as any,
+        isDryRun: DRY_RUN,
+        protocolNames: new Set([protocolToRun]),
+        isRunFromRefillScript: true,
+      }
+      items.push(eventObj)
+    }
+
+  } else if (refillOnlyMissingData) {
 
 
     const allTimeSData = await getAllDimensionsRecordsTimeS({ adapterType: adapterType as any, id: protocol.id2 })
@@ -191,6 +233,20 @@ function getDaysBetweenTimestamps(from: number, to: number): number {
   const millisecondsPerDay = 24 * 60 * 60 * 1000;
   const differenceInMilliseconds = (to * 1000) - (from * 1000);
   return Math.floor(differenceInMilliseconds / millisecondsPerDay);
+}
+
+function isZeroValueDimensionRecord(record: any, keysToCheck: Set<string>) {
+  const aggregated = record?.data?.aggregated
+  if (!aggregated || typeof aggregated !== 'object') return false
+
+  const entries = Object.entries(aggregated)
+    .filter(([key]) => keysToCheck.size ? keysToCheck.has(key) : !key.startsWith('t'))
+
+  const values = entries
+    .map(([, data]: any) => Number(data?.value))
+    .filter((value) => Number.isFinite(value))
+
+  return values.length > 0 && values.every((value) => value === 0)
 }
 
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
